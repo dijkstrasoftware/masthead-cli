@@ -225,13 +225,8 @@ defmodule MastheadCli.Remote do
 
     with {:ok, opts, []} <- parse(args, strict, 0..0),
          {:ok, session} <- connected(opts),
-         {:ok, themes} <- themes(session, opts) do
-      cond do
-        opts[:json] -> json(themes)
-        themes == [] -> IO.puts("No themes found.")
-        true -> table(themes, &[&1["slug"], &1["name"], &1["version"], &1["id"], notes(&1)])
-      end
-    end
+         {:ok, themes} <- themes(session, opts),
+         do: show_themes(themes, opts[:json])
   end
 
   defp command(:use, args) do
@@ -273,19 +268,30 @@ defmodule MastheadCli.Remote do
   end
 
   defp themes(session, opts) do
-    search = if opts[:search], do: %{search: opts[:search]}, else: %{}
-    list = &tool(session, "list_themes", Map.put(search, :from, &1))
+    search = Map.new(Keyword.take(opts, [:search]))
 
-    if opts[:marketplace] do
-      list.("marketplace")
-    else
-      # What the site has and what is yours overlap; yours say more.
-      with {:ok, mine} <- list.("mine"), {:ok, installed} <- list.("installed") do
-        mine = Enum.map(mine, &Map.put(&1, "yours", true))
-        {:ok, Enum.uniq_by(mine ++ installed, & &1["id"])}
-      end
+    if opts[:marketplace],
+      do: list_themes(session, "marketplace", search),
+      else: own_themes(session, search)
+  end
+
+  # What is yours and what the site has overlap; yours say more, so they go first.
+  defp own_themes(session, search) do
+    with {:ok, mine} <- list_themes(session, "mine", search),
+         {:ok, installed} <- list_themes(session, "installed", search) do
+      mine = Enum.map(mine, &Map.put(&1, "yours", true))
+      {:ok, Enum.uniq_by(mine ++ installed, & &1["id"])}
     end
   end
+
+  defp list_themes(session, from, search),
+    do: tool(session, "list_themes", Map.put(search, :from, from))
+
+  defp show_themes(themes, true), do: json(themes)
+  defp show_themes([], _json?), do: IO.puts("No themes found.")
+
+  defp show_themes(themes, _json?),
+    do: table(themes, &[&1["slug"], &1["name"], &1["version"], &1["id"], notes(&1)])
 
   defp notes(theme) do
     [
@@ -300,22 +306,37 @@ defmodule MastheadCli.Remote do
   # An update is live at once on every site with the theme: say so before, not after.
   # It has to be a refusal, as an agent reads a warning when it is too late.
   defp check_other_sites(session, dir) do
-    with {:ok, body} <- File.read(Path.join(dir, "manifest.json")),
-         {:ok, %{"slug" => slug}} <- Jason.decode(body),
-         {:ok, mine} <- tool(session, "list_themes", %{from: "mine"}),
-         %{"used_by" => used} <- Enum.find(mine, &(&1["slug"] == slug)) do
-      sites = List.delete(used["sites"], session.site)
-      others = used["others"]
-
-      if sites == [] and others == 0,
-        do: :ok,
-        else: {:error, shared_message(slug, sites, others)}
-    else
-      {:error, reason} when is_binary(reason) or reason == :unauthorized -> {:error, reason}
+    case read_slug(dir) do
+      {:ok, slug} -> check_use(session, slug)
       # Not a theme yet, or a broken one: packaging says what is wrong.
-      _ -> :ok
+      :error -> :ok
     end
   end
+
+  defp read_slug(dir) do
+    with {:ok, body} <- File.read(Path.join(dir, "manifest.json")),
+         {:ok, %{"slug" => slug}} <- Jason.decode(body) do
+      {:ok, slug}
+    else
+      _ -> :error
+    end
+  end
+
+  defp check_use(session, slug) do
+    with {:ok, mine} <- list_themes(session, "mine", %{}) do
+      theme = Enum.find(mine, &(&1["slug"] == slug))
+      theme |> other_sites(session.site) |> refuse_if_shared(slug)
+    end
+  end
+
+  # {your other sites with the theme, how many of other people}
+  defp other_sites(%{"used_by" => used}, site),
+    do: {List.delete(used["sites"], site), used["others"]}
+
+  defp other_sites(_not_pushed_before, _site), do: {[], 0}
+
+  defp refuse_if_shared({[], 0}, _slug), do: :ok
+  defp refuse_if_shared({sites, others}, slug), do: {:error, shared_message(slug, sites, others)}
 
   defp shared_message(slug, sites, others) do
     theirs = if others > 0, do: ["#{others} of other people"], else: []
@@ -345,21 +366,16 @@ defmodule MastheadCli.Remote do
   # Only into a new or empty directory: there may be work in the one that is there.
   defp write_new(dir, files) do
     case File.ls(dir) do
-      {:ok, [_ | _]} ->
-        {:error, "#{dir} isn't empty; --dir takes another directory."}
-
-      {:error, :enotdir} ->
-        {:error, "#{dir} is a file; --dir takes another directory."}
-
-      _ ->
-        for {name, content} <- files do
-          path = Path.join(dir, name)
-          File.mkdir_p!(Path.dirname(path))
-          File.write!(path, content)
-        end
-
-        :ok
+      {:ok, [_ | _]} -> {:error, "#{dir} isn't empty; --dir takes another directory."}
+      {:error, :enotdir} -> {:error, "#{dir} is a file; --dir takes another directory."}
+      _ -> Enum.each(files, &write_file(dir, &1))
     end
+  end
+
+  defp write_file(dir, {name, content}) do
+    path = Path.join(dir, name)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, content)
   end
 
   # ---- where, and as whom ----
