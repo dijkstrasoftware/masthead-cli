@@ -10,6 +10,9 @@ defmodule MastheadCli.CLI do
       masthead version                           Print the version
       masthead help                              Show usage
 
+  The commands that build a site on Masthead itself (`login`, `sites`, `call`, …) are in
+  `MastheadCli.Remote`.
+
   `preview` and `validate` default to the current working directory, so the
   common case is simply running `masthead preview` inside a theme folder.
   """
@@ -17,6 +20,10 @@ defmodule MastheadCli.CLI do
   @version Mix.Project.config()[:version]
 
   @runtime_apps [:solid, :earmark, :html_sanitize_ex, :jason, :plug, :bandit]
+
+  @remote MastheadCli.Remote.commands()
+
+  def version, do: @version
 
   def main(argv) do
     case argv do
@@ -32,7 +39,20 @@ defmodule MastheadCli.CLI do
       ["--help" | _] -> IO.puts(usage())
       ["-h" | _] -> IO.puts(usage())
       [] -> IO.puts(usage())
+      [_command, flag] when flag in ["--help", "-h"] -> IO.puts(usage())
+      [command | _] when command in @remote -> remote(argv)
       [cmd | _] -> unknown(cmd)
+    end
+  end
+
+  # ---- Masthead itself ----
+
+  defp remote(argv) do
+    ensure_runtime!()
+
+    case MastheadCli.Remote.run(argv) do
+      0 -> :ok
+      code -> System.halt(code)
     end
   end
 
@@ -352,9 +372,11 @@ defmodule MastheadCli.CLI do
     end
   end
 
-  # Hand a URL to the platform's default opener. Returns :ok when the command
-  # launched, :error otherwise (so we can fall back to just printing the URL).
-  defp open_browser(url) do
+  @doc """
+  Hands a URL to the platform's default opener. Returns `:ok` when the command
+  launched, `:error` otherwise, so callers can fall back to printing the URL.
+  """
+  def open_browser(url) do
     {cmd, args} =
       case :os.type() do
         {:win32, _} -> {"cmd", ["/c", "start", "", url]}
@@ -458,9 +480,24 @@ defmodule MastheadCli.CLI do
 
   defp usage do
     """
-    masthead #{@version} — local preview for Masthead themes
+    masthead #{@version} — build Masthead sites and themes
 
     USAGE
+      masthead login                 Log in, in the browser (--host, --no-browser)
+      masthead sites [list]          Your sites (--json)
+      masthead sites create ADDRESS  Make a site, and connect to it (--name, --title,
+                                     --description)
+      masthead connect ADDRESS       Work on a site you have
+      masthead instructions          How to build it: an agent reads this first
+      masthead tools [NAME]          The tools, or one tool's input (--json)
+      masthead call TOOL [JSON | -]  Run a tool (--body-file FILE fills in "body")
+      masthead theme push            Put a theme directory on the site (--dir, --bump,
+                                     --no-activate)
+      masthead upload FILE...        Store images and PDFs on the site
+      masthead status                The host, account and site it works on
+      masthead whoami                The account it works as
+      masthead logout                Log out, on Masthead and here
+
       masthead new NAME              Scaffold a new theme from the template
       masthead preview [options]     Serve a live preview of the theme
       masthead validate [options]    Validate the theme and exit
@@ -470,7 +507,18 @@ defmodule MastheadCli.CLI do
       masthead version               Print the version
       masthead help                  Show this help
 
-    OPTIONS
+    FOR AI AGENTS
+      Run `masthead status`. Not logged in: ask the person to run `masthead login`.
+      No site: `masthead sites create`, or `connect`. Then `masthead instructions`
+      says how to build the site, theme and content. Writes are live at once.
+
+      --site ADDRESS works on another site than the connected one, for one command.
+      MASTHEAD_TOKEN, MASTHEAD_SITE and MASTHEAD_HOST go before what is saved.
+
+      Exit codes: 0 done; 1 Masthead said no (why is on stderr); 2 bad usage;
+      3 not logged in; 4 not connected to a site.
+
+    THEME OPTIONS
       -d, --dir PATH    Theme directory (default: current directory)
       -p, --port N      Port for `preview` (default: 4010)
       --no-editor       Serve the theme bare, without the settings sidebar
@@ -480,6 +528,9 @@ defmodule MastheadCli.CLI do
                         major | minor | bugfix (bare --bump = bugfix)
 
     EXAMPLES
+      masthead sites create bakery --name "The Bakery"
+      masthead call create_page '{"title": "About", "published": true}' --body-file about.md
+      masthead call set_theme_tokens '{"tokens": {"accent": "#b45309"}}'
       masthead new my-theme                  # scaffold a new theme directory
       cd my-theme && masthead preview
       masthead preview --dir ~/themes/acme --port 4020
