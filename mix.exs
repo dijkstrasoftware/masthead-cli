@@ -1,7 +1,7 @@
 defmodule MastheadCli.MixProject do
   use Mix.Project
 
-  @version "0.4.1"
+  @version "0.5.0"
 
   def project do
     [
@@ -17,7 +17,7 @@ defmodule MastheadCli.MixProject do
 
   def application do
     [
-      extra_applications: [:logger, :eex]
+      extra_applications: [:logger, :eex, :inets, :ssl, :public_key]
     ]
   end
 

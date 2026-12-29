@@ -1,6 +1,49 @@
 # masthead_cli
 
-A local theme editor and preview server for [Masthead](https://masthead.site).
+The command line for [Masthead](https://masthead.site): build a whole site, theme and
+content, without opening the admin. You can do that yourself or leave it to an AI agent.
+It is also a local theme editor and preview server.
+
+## Building a site
+
+```sh
+masthead login                                     # once, in your browser
+masthead sites create bakery --name "The Bakery"   # or: masthead connect <address>
+masthead instructions                              # how to build it, for an agent
+```
+
+Then tell your agent something like: *"Build a site for my bakery with the `masthead`
+command. Start with `masthead instructions`."*
+
+| Command | |
+| --- | --- |
+| `masthead sites [list]` | Your sites (`--json`) |
+| `masthead tools [NAME]` | What can be done on a site, and one tool's input |
+| `masthead call TOOL [JSON \| -]` | Run a tool; `--body-file about.md` fills in `body` |
+| `masthead theme push` | Validate, package and put a theme on the site (`--dir`, `--bump`, `--no-activate`) |
+| `masthead upload FILE...` | Store images and PDFs on the site |
+| `masthead status`, `whoami`, `logout` | |
+
+```sh
+masthead upload hero.jpg
+masthead call create_page '{"title": "About", "published": true}' --body-file about.md
+masthead call set_theme_tokens '{"tokens": {"accent": "#b45309"}}'
+masthead theme push --dir my-theme --bump
+```
+
+Writes are live at once. Answers are JSON on stdout, everything else goes to stderr, and
+the exit code says what happened: `0` done, `1` Masthead said no, `2` bad usage, `3` not
+logged in, `4` not connected to a site.
+
+`--site ADDRESS` uses another site for one command. `MASTHEAD_TOKEN`, `MASTHEAD_SITE` and
+`MASTHEAD_HOST` go before what is saved, for CI or agents side by side. For your own
+Masthead: `masthead login --host https://example.com`.
+
+The login is kept in `~/.config/masthead/credentials.json` (`$XDG_CONFIG_HOME` is
+respected), readable only by you. It can do what you can on all your sites. It ends after
+90 days without use, with `masthead logout`, or on your account page.
+
+## Previewing a theme
 
 Run `masthead preview` inside a theme directory: your theme renders in a
 frame, and a **settings sidebar** beside it shows every token your

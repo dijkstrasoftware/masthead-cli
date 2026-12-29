@@ -21,8 +21,8 @@ defmodule MastheadCli.Packager do
   alias MastheadCli.Theme
 
   # Mirrors Masthead.Themes.Package's asset extension whitelist and caps.
-  @asset_exts ~w(.css .png .jpg .jpeg .gif .webp .svg .woff .woff2 .ttf .otf .ico .json)
-  @reserved_slugs ~w(default studio tailwind)
+  @asset_exts ~w(.css .js .mjs .png .jpg .jpeg .gif .webp .svg .woff .woff2 .ttf .otf .ico .json)
+  @reserved_slugs ~w(default)
   @max_zip_bytes 5 * 1024 * 1024
   @max_uncompressed_bytes 25 * 1024 * 1024
   @max_files 200
