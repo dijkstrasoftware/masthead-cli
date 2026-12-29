@@ -110,6 +110,58 @@ defmodule MastheadCli.RemoteTest do
       refute url =~ verifier
     end
 
+    test "opens a browser, unless told not to or there is none", %{dir: dir} do
+      host =
+        FakeMasthead.start!(%{{"POST", "/login"} => {200, %{token: "mhc_x", email: "a@b.c"}}})
+
+      System.put_env("MASTHEAD_HOST", host)
+      opened = Path.join(dir, "opened")
+      File.mkdir_p!(dir)
+      path = System.get_env("PATH")
+      on_exit(fn -> System.put_env("PATH", path) end)
+
+      # Stands in for the browser too: the address is the opener's to visit.
+      opener = fn exit ->
+        for name <- ~w(open xdg-open) do
+          file = Path.join(dir, name)
+
+          File.write!(
+            file,
+            "#!/bin/sh\necho \"$1\" > #{opened}.tmp\nmv #{opened}.tmp #{opened}\nexit #{exit}\n"
+          )
+
+          File.chmod!(file, 0o755)
+        end
+      end
+
+      visitor = fn -> spawn(fn -> back(wait_for(opened), %{code: "c"}) end) end
+
+      System.put_env("PATH", dir <> ":/bin:/usr/bin")
+      opener.(0)
+      visitor.()
+      assert {0, out, err} = run(["login"])
+      assert out =~ "Logged in to #{host} as a@b.c"
+      refute err =~ "Could not open"
+      assert Config.token(host) == "mhc_x"
+
+      File.rm!(opened)
+      opener.(1)
+      visitor.()
+      assert {0, _, err} = run(["login"])
+      assert err =~ "Could not open a browser"
+    end
+
+    defp wait_for(file) do
+      case File.read(file) do
+        {:ok, url} ->
+          String.trim(url)
+
+        _ ->
+          Process.sleep(20)
+          wait_for(file)
+      end
+    end
+
     test "a request without the state doesn't end it; the person's cancel does" do
       test = self()
 

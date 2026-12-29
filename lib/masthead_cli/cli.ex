@@ -377,19 +377,38 @@ defmodule MastheadCli.CLI do
   launched, `:error` otherwise, so callers can fall back to printing the URL.
   """
   def open_browser(url) do
-    {cmd, args} =
+    openers =
       case :os.type() do
-        {:win32, _} -> {"cmd", ["/c", "start", "", url]}
-        {:unix, :darwin} -> {"open", [url]}
-        {:unix, _} -> {"xdg-open", [url]}
+        {:win32, _} ->
+          [{"cmd", ["/c", "start", "", url]}]
+
+        {:unix, :darwin} ->
+          [{"open", [url]}]
+
+        # The last two are for WSL, which rarely has the first: the browser is on Windows.
+        {:unix, _} ->
+          [
+            {"xdg-open", [url]},
+            {"wslview", [url]},
+            {"rundll32.exe", ["url.dll,FileProtocolHandler", url]}
+          ]
       end
 
-    case System.cmd(cmd, args, stderr_to_stdout: true) do
-      {_, 0} -> :ok
-      _ -> :error
+    if Enum.any?(openers, &launch/1), do: :ok, else: :error
+  end
+
+  # Some openers only return when the browser closes: still running is launched.
+  defp launch({command, args}) do
+    with path when is_binary(path) <- System.find_executable(command) do
+      task = Task.async(fn -> System.cmd(path, args, stderr_to_stdout: true) end)
+
+      case Task.yield(task, 5_000) do
+        {:ok, {_output, status}} -> status == 0
+        nil -> true
+      end
+    else
+      nil -> false
     end
-  rescue
-    _ -> :error
   end
 
   # ---- shared ----

@@ -254,7 +254,7 @@ defmodule MastheadCli.Remote do
   defp show_login(url, no_browser?) do
     IO.puts(:stderr, "Log in in your browser:\n\n  #{url}\n")
 
-    unless no_browser? or MastheadCli.CLI.open_browser(url) == :ok,
+    unless no_browser? || MastheadCli.CLI.open_browser(url) == :ok,
       do: IO.puts(:stderr, "Could not open a browser; open the address above.")
   end
 
