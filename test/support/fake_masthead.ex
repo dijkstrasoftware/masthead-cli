@@ -35,6 +35,12 @@ defmodule MastheadCli.FakeMasthead do
     send(test, {:request, conn.method, path, get_req_header(conn, "authorization"), params})
 
     case Map.get(answers, {conn.method, path}, {404, %{error: "no answer set"}}) do
+      # A function answers by what it was sent.
+      answer when is_function(answer) ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(200, Jason.encode!(answer.(params)))
+
       {status, body} when is_binary(body) ->
         conn |> put_resp_content_type("text/markdown") |> send_resp(status, body)
 

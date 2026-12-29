@@ -510,8 +510,13 @@ defmodule MastheadCli.CLI do
       masthead instructions          How to build it: an agent reads this first
       masthead tools [NAME]          The tools, or one tool's input (--json)
       masthead call TOOL [JSON | -]  Run a tool (--body-file FILE fills in "body")
+      masthead theme list            Your themes and the site's (--marketplace, --search,
+                                     --json)
+      masthead theme use NAME        Put the site on a theme
       masthead theme push            Put a theme directory on the site (--dir, --bump,
-                                     --no-activate)
+                                     --no-activate, --yes)
+      masthead theme pull [NAME]     Get the files of a theme of yours; the site's by
+                                     default (--dir)
       masthead upload FILE...        Store images and PDFs on the site
       masthead status                The host, account and site it works on
       masthead whoami                The account it works as

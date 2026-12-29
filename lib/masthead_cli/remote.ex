@@ -40,6 +40,9 @@ defmodule MastheadCli.Remote do
   defp split(["sites", "list" | args]), do: {:sites, args}
   defp split(["sites" | args]), do: {:sites, args}
   defp split(["theme", "push" | args]), do: {:push, args}
+  defp split(["theme", "pull" | args]), do: {:pull, args}
+  defp split(["theme", "list" | args]), do: {:themes, args}
+  defp split(["theme", "use" | args]), do: {:use, args}
   defp split(["theme" | _]), do: {:theme, []}
   defp split([name | args]), do: {String.to_existing_atom(name), args}
 
@@ -177,11 +180,20 @@ defmodule MastheadCli.Remote do
   end
 
   defp command(:push, args) do
-    strict = [site: :string, dir: :string, bump: :string, no_activate: :boolean]
+    strict = [
+      site: :string,
+      dir: :string,
+      bump: :string,
+      no_activate: :boolean,
+      yes: :boolean
+    ]
 
+    # The check goes before packaging, which writes the new version to the manifest.
     with {:ok, opts, []} <- args |> default_bump() |> parse(strict, 0..0),
          {:ok, session} <- connected(opts),
-         {:ok, zip, summary} <- package(Path.expand(opts[:dir] || "."), opts[:bump]) do
+         dir = Path.expand(opts[:dir] || "."),
+         :ok <- if(opts[:yes], do: :ok, else: check_other_sites(session, dir)),
+         {:ok, zip, summary} <- package(dir, opts[:bump]) do
       Enum.each(summary.warnings, &IO.puts(:stderr, Term.style("! #{&1}", ["33"])))
       fields = %{activate: is_nil(opts[:no_activate])}
       file = {Path.basename(summary.path), zip}
@@ -192,6 +204,42 @@ defmodule MastheadCli.Remote do
         IO.puts(:stderr, "#{theme["name"]} #{theme["version"]} #{done} #{session.site}.")
         json(theme)
       end
+    end
+  end
+
+  defp command(:pull, args) do
+    with {:ok, opts, refs} <- parse(args, [site: :string, dir: :string], 0..1),
+         {:ok, session} <- connected(opts),
+         query = if(refs == [], do: "", else: "?" <> URI.encode_query(theme: hd(refs))),
+         {:ok, zip} <- api(session, :get, "/sites/#{session.site}/theme" <> query),
+         {:ok, files, manifest} <- unpack(zip),
+         dir = Path.expand(opts[:dir] || manifest["slug"]),
+         :ok <- write_new(dir, files) do
+      IO.puts("#{manifest["name"]} #{manifest["version"]} is in #{dir}.")
+      IO.puts("Next: change it, and masthead theme push --dir #{dir} --bump")
+    end
+  end
+
+  defp command(:themes, args) do
+    strict = [site: :string, json: :boolean, marketplace: :boolean, search: :string]
+
+    with {:ok, opts, []} <- parse(args, strict, 0..0),
+         {:ok, session} <- connected(opts),
+         {:ok, themes} <- themes(session, opts) do
+      cond do
+        opts[:json] -> json(themes)
+        themes == [] -> IO.puts("No themes found.")
+        true -> table(themes, &[&1["slug"], &1["name"], &1["version"], &1["id"], notes(&1)])
+      end
+    end
+  end
+
+  defp command(:use, args) do
+    with {:ok, opts, [ref]} <- parse(args, [site: :string], 1..1),
+         {:ok, session} <- connected(opts),
+         {:ok, theme} <- tool(session, "use_theme", %{theme: ref}) do
+      IO.puts(:stderr, "#{theme["name"]} #{theme["version"]} is on #{session.site}.")
+      json(theme)
     end
   end
 
@@ -213,7 +261,106 @@ defmodule MastheadCli.Remote do
     end
   end
 
-  defp command(:theme, _args), do: {:error, {:usage, "Usage: masthead theme push [--bump]"}}
+  defp command(:theme, _args),
+    do: {:error, {:usage, "Usage: masthead theme list, use, push or pull."}}
+
+  # ---- themes ----
+
+  defp tool(session, name, input) do
+    with {:ok, %{"result" => result}} <-
+           api(session, :post, "/sites/#{session.site}/call", %{tool: name, input: input}),
+         do: {:ok, result}
+  end
+
+  defp themes(session, opts) do
+    search = if opts[:search], do: %{search: opts[:search]}, else: %{}
+    list = &tool(session, "list_themes", Map.put(search, :from, &1))
+
+    if opts[:marketplace] do
+      list.("marketplace")
+    else
+      # What the site has and what is yours overlap; yours say more.
+      with {:ok, mine} <- list.("mine"), {:ok, installed} <- list.("installed") do
+        mine = Enum.map(mine, &Map.put(&1, "yours", true))
+        {:ok, Enum.uniq_by(mine ++ installed, & &1["id"])}
+      end
+    end
+  end
+
+  defp notes(theme) do
+    [
+      theme["in_use"] && "in use",
+      theme["yours"] && "yours",
+      theme["public"] && "in the marketplace"
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.join(", ")
+  end
+
+  # An update is live at once on every site with the theme: say so before, not after.
+  # It has to be a refusal, as an agent reads a warning when it is too late.
+  defp check_other_sites(session, dir) do
+    with {:ok, body} <- File.read(Path.join(dir, "manifest.json")),
+         {:ok, %{"slug" => slug}} <- Jason.decode(body),
+         {:ok, mine} <- tool(session, "list_themes", %{from: "mine"}),
+         %{"used_by" => used} <- Enum.find(mine, &(&1["slug"] == slug)) do
+      sites = List.delete(used["sites"], session.site)
+      others = used["others"]
+
+      if sites == [] and others == 0,
+        do: :ok,
+        else: {:error, shared_message(slug, sites, others)}
+    else
+      {:error, reason} when is_binary(reason) or reason == :unauthorized -> {:error, reason}
+      # Not a theme yet, or a broken one: packaging says what is wrong.
+      _ -> :ok
+    end
+  end
+
+  defp shared_message(slug, sites, others) do
+    theirs = if others > 0, do: ["#{others} of other people"], else: []
+
+    """
+    #{slug} is also on other sites: #{Enum.join(sites ++ theirs, ", ")}.
+    Pushing it changes them too, at once. Nothing was sent.
+    To go ahead: the same command with --yes. To change only this site: give the theme
+    another "slug" in manifest.json.\
+    """
+  end
+
+  # The zip comes over the network, so its names are checked before one is written.
+  defp unpack(zip) do
+    with {:ok, files} <- :zip.unzip(zip, [:memory]),
+         files = Enum.map(files, fn {name, content} -> {to_string(name), content} end),
+         true <- Enum.all?(files, fn {name, _} -> match?({:ok, _}, Path.safe_relative(name)) end),
+         {_, body} <- List.keyfind(files, "manifest.json", 0),
+         {:ok, %{"slug" => slug} = manifest} <- Jason.decode(body),
+         true <- slug =~ ~r/\A[a-z0-9][a-z0-9-]*\z/ do
+      {:ok, files, manifest}
+    else
+      _ -> {:error, "What Masthead sent isn't a theme."}
+    end
+  end
+
+  # Only into a new or empty directory: there may be work in the one that is there.
+  defp write_new(dir, files) do
+    case File.ls(dir) do
+      {:ok, [_ | _]} ->
+        {:error, "#{dir} isn't empty; --dir takes another directory."}
+
+      {:error, :enotdir} ->
+        {:error, "#{dir} is a file; --dir takes another directory."}
+
+      _ ->
+        for {name, content} <- files do
+          path = Path.join(dir, name)
+          File.mkdir_p!(Path.dirname(path))
+          File.write!(path, content)
+        end
+
+        :ok
+    end
+  end
 
   # ---- where, and as whom ----
 

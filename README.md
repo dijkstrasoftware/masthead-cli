@@ -20,7 +20,10 @@ command. Start with `masthead instructions`."*
 | `masthead sites [list]` | Your sites (`--json`) |
 | `masthead tools [NAME]` | What can be done on a site, and one tool's input |
 | `masthead call TOOL [JSON \| -]` | Run a tool; `--body-file about.md` fills in `body` |
+| `masthead theme list` | Your themes and the site's (`--marketplace`, `--search`, `--json`) |
+| `masthead theme use NAME` | Put the site on a theme |
 | `masthead theme push` | Validate, package and put a theme on the site (`--dir`, `--bump`, `--no-activate`) |
+| `masthead theme pull [NAME]` | Get the files of a theme you made; the site's own by default (`--dir`) |
 | `masthead upload FILE...` | Store images and PDFs on the site |
 | `masthead status`, `whoami`, `logout` | |
 
@@ -30,6 +33,9 @@ masthead call create_page '{"title": "About", "published": true}' --body-file ab
 masthead call set_theme_tokens '{"tokens": {"accent": "#b45309"}}'
 masthead theme push --dir my-theme --bump
 ```
+
+An update changes every site with the theme. If there are others than the connected one,
+`theme push` says which and stops; `--yes` goes ahead.
 
 Writes are live at once. Answers are JSON on stdout, everything else goes to stderr, and
 the exit code says what happened: `0` done, `1` Masthead said no, `2` bad usage, `3` not

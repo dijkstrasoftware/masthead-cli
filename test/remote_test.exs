@@ -286,7 +286,12 @@ defmodule MastheadCli.RemoteTest do
 
   test "theme push sends the packaged theme, and leaves no zip" do
     answer = %{result: %{name: "Test Theme", version: "1.0.1", in_use: true}}
-    logged_in(%{{"POST", "/sites/bakery/theme"} => {200, answer}})
+
+    logged_in(%{
+      {"POST", "/sites/bakery/theme"} => {200, answer},
+      {"POST", "/sites/bakery/call"} => {200, %{result: [], site: "bakery"}}
+    })
+
     dir = FixtureTheme.create!(%{"assets/app.js" => "1"})
     on_exit(fn -> File.rm_rf!(dir) end)
 
@@ -303,6 +308,106 @@ defmodule MastheadCli.RemoteTest do
 
     assert {0, _, _} = run(["theme", "push", "--dir", dir, "--no-activate"])
     assert_received {:request, _, _, _, %{"activate" => "false"}}
+  end
+
+  describe "themes" do
+    defp themed(mine, installed \\ []) do
+      logged_in(%{
+        {"POST", "/sites/bakery/call"} => fn
+          %{"input" => %{"from" => "mine"}} -> %{result: mine}
+          %{"input" => %{"from" => "installed"}} -> %{result: installed}
+          %{"tool" => "use_theme"} -> %{result: %{name: "Rye", version: "1.0.0"}}
+        end,
+        {"POST", "/sites/bakery/theme"} =>
+          {200, %{result: %{name: "Test Theme", version: "1.0.1", in_use: true}}}
+      })
+    end
+
+    defp used(sites, others),
+      do: [%{id: 1, slug: "test-theme", used_by: %{sites: sites, others: others}}]
+
+    test "a push that changes other sites stops before it touches anything" do
+      dir = FixtureTheme.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+      push = ["theme", "push", "--dir", dir, "--bump"]
+      themed(used(["bakery", "cafe"], 2))
+
+      assert {1, "", err} = run(push)
+      assert err =~ "cafe, 2 of other people"
+      refute err =~ "bakery"
+      assert File.read!(Path.join(dir, "manifest.json")) =~ ~s("version": "1.0.0")
+      refute_received {:request, "POST", "/sites/bakery/theme", _, _}
+
+      assert {0, _, _} = run(push ++ ["--yes"])
+      assert_received {:request, "POST", "/sites/bakery/theme", _, _}
+    end
+
+    test "a push that only changes this site goes ahead" do
+      dir = FixtureTheme.create!()
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      for mine <- [[], used(["bakery"], 0)] do
+        stop_supervised(Bandit)
+        themed(mine)
+        assert {0, _, _} = run(["theme", "push", "--dir", dir])
+      end
+    end
+
+    test "lists yours and the site's once, and uses one by name" do
+      rye = %{id: 2, slug: "rye", name: "Rye", version: "1.0.0", in_use: true}
+      default = %{id: 1, slug: "default", name: "Default", version: "1.9.0", in_use: false}
+      themed([rye], [default, rye])
+
+      assert {0, out, _} = run(["theme", "list"])
+      assert out == "rye      Rye      1.0.0  2  in use, yours\ndefault  Default  1.9.0  1\n"
+
+      assert {0, _, "Rye 1.0.0 is on bakery.\n"} = run(["theme", "use", "rye"])
+
+      assert_received {:request, _, _, _,
+                       %{"tool" => "use_theme", "input" => %{"theme" => "rye"}}}
+    end
+
+    defp zipped(files) do
+      files = for {name, body} <- files, do: {String.to_charlist(name), body}
+      {:ok, {_, zip}} = :zip.create(~c"t.zip", files, [:memory])
+      logged_in(%{{"GET", "/sites/bakery/theme"} => {200, zip}})
+    end
+
+    test "pull writes a new directory, never over what is there", %{dir: dir} do
+      manifest = ~s({"name": "Rye", "slug": "rye", "version": "1.0.0"})
+      zipped(%{"manifest.json" => manifest, "assets/a/b.woff2" => <<0, 255>>})
+      target = Path.join(dir, "rye")
+
+      assert {0, out, _} = run(["theme", "pull", "rye", "--dir", target])
+      assert out =~ "Rye 1.0.0 is in #{target}"
+      assert File.read!(Path.join(target, "assets/a/b.woff2")) == <<0, 255>>
+
+      File.write!(Path.join(target, "manifest.json"), "mine")
+      assert {1, _, err} = run(["theme", "pull", "--dir", target])
+      assert err =~ "isn't empty"
+      assert File.read!(Path.join(target, "manifest.json")) == "mine"
+    end
+
+    test "pull writes nothing outside its directory", %{dir: dir} do
+      target = Path.join(dir, "rye")
+
+      for files <- [
+            %{"manifest.json" => ~s({"slug": "../rye"})},
+            %{"theme.css" => ""}
+          ] do
+        stop_supervised(Bandit)
+        zipped(files)
+        assert {1, _, err} = run(["theme", "pull", "--dir", target])
+        assert err =~ "isn't a theme"
+        refute File.exists?(target)
+      end
+
+      # Erlang leaves such a file out by itself, and says so.
+      stop_supervised(Bandit)
+      zipped(%{"manifest.json" => ~s({"slug": "rye"}), "../out.txt" => "x"})
+      ExUnit.CaptureLog.capture_log(fn -> run(["theme", "pull", "--dir", target]) end)
+      refute File.exists?(Path.join(dir, "out.txt"))
+    end
   end
 
   test "upload sends bytes as they are, and shows what got there", %{dir: dir} do
